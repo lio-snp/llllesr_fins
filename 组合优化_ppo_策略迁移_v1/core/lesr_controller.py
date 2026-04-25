@@ -68,8 +68,9 @@ class LESRController:
     管理 LLM 调用、代码验证、PPO 训练、IC/SHAP 分析和结果保存。
     """
 
-    def __init__(self, config: dict, experiment_dir: str = 'results/default'):
+    def __init__(self, config: dict, experiment_dir: str = 'results/default', seed: int = None):
         self.config = config
+        self.seed = seed
         self.experiment_dir = Path(experiment_dir)
         self.experiment_dir.mkdir(parents=True, exist_ok=True)
 
@@ -309,6 +310,7 @@ class LESRController:
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            seed=self.seed,
         )
 
         all_rewards = []
@@ -866,6 +868,7 @@ def intrinsic_reward(updated_s):
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            seed=self.seed,
         )
 
         for episode in range(self.max_episodes):
@@ -926,6 +929,7 @@ def intrinsic_reward(updated_s):
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            seed=self.seed,
         )
 
         for episode in range(self.max_episodes):

@@ -20,12 +20,24 @@ PPO 智能体模块 —— 用于投资组合优化的近端策略优化算法�
 - 双 Critic 各自独立计算 V(s)，取最小值用于 GAE 计算
 """
 
+import random
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 from torch.distributions import Dirichlet
+
+
+def set_seed(seed):
+    """Set random seed for reproducibility."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 class ActorNetwork(nn.Module):
@@ -150,7 +162,7 @@ class PPOAgent:
                  epochs_per_update=10, batch_size=64, n_assets=6,
                  use_twin_critic=True, value_clip_epsilon=0.2,
                  dropout_rate=0.1, max_grad_norm=0.5,
-                 critic_weight_decay=1e-5):
+                 critic_weight_decay=1e-5, seed=None):
         self.gamma = gamma
         self.gae_lambda = gae_lambda
         self.clip_epsilon = clip_epsilon
@@ -160,6 +172,9 @@ class PPOAgent:
         self.use_twin_critic = use_twin_critic
         self.value_clip_epsilon = value_clip_epsilon
         self.max_grad_norm = max_grad_norm
+
+        if seed is not None:
+            set_seed(seed)
 
         self.actor = ActorNetwork(state_dim, hidden_dim, n_assets)
 

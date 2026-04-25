@@ -33,6 +33,8 @@ def main():
                         help='Path to config YAML file')
     parser.add_argument('--experiment_name', type=str, default='lesr_portfolio',
                         help='Experiment name for results directory')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Random seed for reproducibility')
     args = parser.parse_args()
 
     # Load config
@@ -41,7 +43,7 @@ def main():
 
     # Create controller and run
     experiment_dir = str(Path('results_2') / args.experiment_name)
-    controller = LESRController(config, experiment_dir)
+    controller = LESRController(config, experiment_dir, seed=args.seed)
     controller.run()
 
 
