@@ -165,8 +165,9 @@ def build_init_prompt(market_stats: str) -> str:
     """Build initial code-generation prompt for first LESR iteration."""
     return f"""Revise the state representation for a reinforcement learning agent.
 =========================================================
-Task: Dynamic portfolio allocation across 5 stocks (TSLA, NFLX, AMZN, MSFT, JNJ)
-      plus a CASH asset (6 assets total). The goal is to maximize risk-adjusted returns.
+Task: Dynamic portfolio allocation across the 5 selected stocks listed in the
+      Market Statistics section plus a CASH asset (6 assets total). The goal is
+      to maximize risk-adjusted returns.
 =========================================================
 
 {STATE_LAYOUT_DESC}
@@ -261,7 +262,8 @@ def build_next_iteration_prompt(market_stats: str,
     """Build prompt for subsequent LESR iterations."""
     return f"""Revise the state representation for a reinforcement learning agent.
 =========================================================
-Task: Dynamic portfolio allocation across 5 stocks (TSLA, NFLX, AMZN, MSFT, JNJ) + CASH.
+Task: Dynamic portfolio allocation across the 5 selected stocks listed in the
+Market Statistics section plus CASH.
 =========================================================
 
 {STATE_LAYOUT_DESC}

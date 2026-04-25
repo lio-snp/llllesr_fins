@@ -26,7 +26,7 @@ from ppo_agent import PPOAgent
 from metrics import sharpe_ratio, sortino_ratio, max_drawdown, calmar_ratio
 
 
-TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
+DEFAULT_TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
 
 
 def run_backtest(config: dict, model_path: str, config_path: str,
@@ -63,6 +63,8 @@ def run_backtest(config: dict, model_path: str, config_path: str,
 
     # Create test environment
     data_cfg = config.get('data', {})
+    tickers = list(data_cfg.get('tickers', DEFAULT_TICKERS))
+    n_assets = len(tickers) + 1
     if test_period is None:
         test_period = tuple(config.get('experiment', {}).get(
             'test_period', ['2023-01-01', '2023-12-31']))
@@ -81,7 +83,7 @@ def run_backtest(config: dict, model_path: str, config_path: str,
     # Create agent and load weights
     state_dim = env.state_dim
     hidden_dim = config.get('ppo', {}).get('hidden_dim', 256)
-    agent = PPOAgent(state_dim=state_dim, hidden_dim=hidden_dim)
+    agent = PPOAgent(state_dim=state_dim, hidden_dim=hidden_dim, n_assets=n_assets)
     agent.load(model_path)
 
     # Run backtest
@@ -95,7 +97,7 @@ def run_backtest(config: dict, model_path: str, config_path: str,
         weights, _ = agent.select_action(state, deterministic=True)
         next_state, reward, done, info = env.step(weights)
         returns.append(info.get('portfolio_return', 0))
-        weights_history.append(info.get('weights', np.ones(6)/6).copy())
+        weights_history.append(info.get('weights', np.ones(n_assets) / n_assets).copy())
         portfolio_values.append(env.portfolio_value)
         state = next_state
 
@@ -118,8 +120,8 @@ def run_backtest(config: dict, model_path: str, config_path: str,
         'calmar': bt_calmar,
         'total_return': bt_total_return,
         'avg_turnover': float(turnover),
-        'avg_weights': {t: float(avg_weights[i]) for i, t in enumerate(TICKERS)},
-        'avg_cash_weight': float(avg_weights[5]),
+        'avg_weights': {t: float(avg_weights[i]) for i, t in enumerate(tickers)},
+        'avg_cash_weight': float(avg_weights[-1]),
         'n_trading_days': len(returns),
         'final_value': float(portfolio_values[-1]),
     }
@@ -135,8 +137,8 @@ def run_backtest(config: dict, model_path: str, config_path: str,
     print(f"Calmar Ratio: {bt_calmar:.3f}")
     print(f"Avg Turnover: {turnover:.4f}")
     print(f"\nAvg Weights:")
-    for i, t in enumerate(TICKERS):
+    for i, t in enumerate(tickers):
         print(f"  {t}: {avg_weights[i]:.3f}")
-    print(f"  CASH: {avg_weights[5]:.3f}")
+    print(f"  CASH: {avg_weights[-1]:.3f}")
 
     return result

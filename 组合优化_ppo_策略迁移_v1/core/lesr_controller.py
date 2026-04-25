@@ -51,7 +51,7 @@ from ppo_agent import PPOAgent
 from metrics import sharpe_ratio, max_drawdown, sortino_ratio, calmar_ratio
 
 
-TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
+DEFAULT_TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
 
 
 def _fmt(val, fmt):
@@ -102,6 +102,8 @@ class LESRController:
         # Data paths
         data_cfg = config.get('data', {})
         self.data_path = data_cfg.get('pickle_file', 'data/portfolio_5stocks.pkl')
+        self.tickers = list(data_cfg.get('tickers', DEFAULT_TICKERS))
+        self.n_assets = len(self.tickers) + 1
 
         # Train/val/test periods
         train_period = exp_cfg.get('train_period', ['2018-01-01', '2021-12-31'])
@@ -115,6 +117,59 @@ class LESRController:
         self.iteration_history = []
         self.best_sharpe = -float('inf')
         self.best_config = None
+
+    def _trace_dir(self, iteration: int) -> Path:
+        trace_dir = self.experiment_dir / f'iteration_{iteration}' / 'trace'
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        return trace_dir
+
+    def _sample_trace_dir(self, iteration: int, sample_idx: int) -> Path:
+        sample_dir = self._trace_dir(iteration) / 'samples' / f'sample_{sample_idx + 1:02d}'
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        return sample_dir
+
+    def _json_safe(self, obj):
+        if isinstance(obj, dict):
+            return {str(k): self._json_safe(v) for k, v in obj.items() if not callable(v)}
+        if isinstance(obj, (list, tuple)):
+            return [self._json_safe(v) for v in obj if not callable(v)]
+        if isinstance(obj, np.generic):
+            return obj.item()
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return obj
+
+    def _save_trace_text(self, iteration: int, relative_path: str, text: str):
+        path = self._trace_dir(iteration) / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(text or '')
+
+    def _save_trace_json(self, iteration: int, relative_path: str, data):
+        path = self._trace_dir(iteration) / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'w') as f:
+            json.dump(self._json_safe(data), f, indent=2, default=str)
+
+    def _save_sample_trace_text(self, iteration: int, sample_idx: int,
+                                filename: str, text: str):
+        path = self._sample_trace_dir(iteration, sample_idx) / filename
+        with open(path, 'w') as f:
+            f.write(text or '')
+
+    def _save_sample_trace_json(self, iteration: int, sample_idx: int,
+                                filename: str, data):
+        path = self._sample_trace_dir(iteration, sample_idx) / filename
+        with open(path, 'w') as f:
+            json.dump(self._json_safe(data), f, indent=2, default=str)
+
+    def _validation_summary(self, result: dict) -> dict:
+        return {
+            'ok': result.get('ok', False),
+            'errors': result.get('errors', []),
+            'feature_dim': result.get('feature_dim', 0),
+            'state_dim': result.get('state_dim', 120),
+        }
 
     def _call_llm(self, prompt: str, system_msg: str = None) -> str:
         """Call LLM with retry.
@@ -168,6 +223,8 @@ class LESRController:
             cot_suggestions = self.last_cot_feedback if hasattr(self, 'last_cot_feedback') else ""
             prompt = build_next_iteration_prompt(market_stats, history_text, cot_suggestions)
 
+        self._save_trace_text(iteration, 'code_prompt.md', prompt)
+
         valid_samples = []
         for sample_idx in range(n_samples):
             print(f"  Sampling code {sample_idx + 1}/{n_samples}...")
@@ -175,14 +232,20 @@ class LESRController:
                 response = self._call_llm(
                     prompt,
                     system_msg="You are a quantitative portfolio manager. Write Python code for revise_state and intrinsic_reward functions.")
+                self._save_sample_trace_text(iteration, sample_idx, 'code_response.md', response)
                 code = _extract_python_code(response)
+                self._save_sample_trace_text(iteration, sample_idx, 'code.py', code)
                 result = sandbox_validate(code)
+                self._save_sample_trace_json(
+                    iteration, sample_idx, 'validation.json',
+                    self._validation_summary(result))
 
                 if result['ok']:
                     print(f"    Valid code: feature_dim={result['feature_dim']}, "
                           f"state_dim={result['state_dim']}")
                     valid_samples.append({
                         'code': code,
+                        'sample_idx': sample_idx,
                         'revise_state_fn': result['revise_state'],
                         'intrinsic_reward_fn': result['intrinsic_reward'],
                         'feature_dim': result['feature_dim'],
@@ -192,10 +255,21 @@ class LESRController:
                     print(f"    Invalid code: {result['errors'][:2]}")
             except Exception as e:
                 print(f"    Sample {sample_idx + 1} failed: {e}")
+                self._save_sample_trace_json(
+                    iteration, sample_idx, 'error.json',
+                    {'error': str(e)})
 
         if not valid_samples:
             print("  No valid code samples, using default")
             valid_samples = [self._default_code_config()]
+            valid_samples[0]['sample_idx'] = 0
+            self._save_trace_text(iteration, 'fallback_code.py', valid_samples[0].get('code', ''))
+            self._save_trace_json(iteration, 'fallback_validation.json', {
+                'ok': True,
+                'fallback': 'default_code_config',
+                'feature_dim': valid_samples[0].get('feature_dim', 0),
+                'state_dim': valid_samples[0].get('state_dim', 120),
+            })
 
         return valid_samples
 
@@ -223,14 +297,22 @@ class LESRController:
             feature_rationale=feature_rationale,
             strategy_hint=strategy_hint,
         )
+        self._save_trace_text(iteration, 'reward_prompt.md', prompt)
 
         response = self._call_llm(prompt)
+        self._save_trace_text(iteration, 'reward_response.md', response)
 
         try:
             parsed = _extract_json(response)
         except ValueError as e:
             print(f"  JSON parse error: {e}")
-            return self._default_reward_config()
+            reward_config = self._default_reward_config()
+            self._save_trace_json(iteration, 'reward_config.json', {
+                'parse_error': str(e),
+                'fallback': 'default_reward_config',
+                **reward_config,
+            })
+            return reward_config
 
         rules_list = parsed.get('reward_rules', [])
         lam = parsed.get('lambda', self.default_lambda)
@@ -253,12 +335,14 @@ class LESRController:
 
         print(f"  Selected: {len(valid_rules)} reward rules, lambda={lam:.2f}")
 
-        return {
+        reward_config = {
             'reward_rules': valid_rules,
             'reward_rules_fn': reward_fn,
             'lambda': lam,
             'rationale': rationale,
         }
+        self._save_trace_json(iteration, 'reward_config.json', reward_config)
+        return reward_config
 
     def _train_ppo(self, code_sample: dict, reward_config: dict,
                    portfolio_features_fn=None, override_period=None) -> dict:
@@ -310,6 +394,7 @@ class LESRController:
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            n_assets=self.n_assets,
             seed=self.seed,
         )
 
@@ -393,23 +478,24 @@ class LESRController:
                                                 n_env_samples, dtype=int)
                 # Use equal weights for SHAP to avoid stale final-episode weights
                 saved_weights = env.weights.copy()
-                env.weights = np.ones(6) / 6
+                env.weights = np.ones(env.n_assets) / env.n_assets
                 env_states = np.array([env._compute_state(idx) for idx in env_state_indices])
                 env.weights = saved_weights
-                # Extra dims: only LLM-generated features [50 : 50 + feature_dim * 5]
+                # Extra dims: only LLM-generated per-stock features.
                 feature_dim = code_sample.get('feature_dim', 0)
-                extra_end = 50 + feature_dim * 5
+                extra_start = 10 * len(self.tickers)
+                extra_end = extra_start + feature_dim * len(self.tickers)
                 raw_shap_profile = compute_critic_shap(
-                    agent.critic, env_states, extra_start=50, extra_end=extra_end,
+                    agent.critic, env_states, extra_start=extra_start, extra_end=extra_end,
                     device=device)
                 # Map SHAP dims (env-state: 50+s*feature_dim+j) to IC dims (revised-state: 120+j)
-                # Average SHAP across 5 stocks for each feature j
+                # Average SHAP across stocks for each feature j
                 shap_profile = {}
                 if raw_shap_profile and feature_dim > 0:
                     for j in range(feature_dim):
                         shap_vals = []
-                        for s in range(len(TICKERS)):
-                            env_dim = 50 + s * feature_dim + j
+                        for s in range(len(self.tickers)):
+                            env_dim = extra_start + s * feature_dim + j
                             if env_dim in raw_shap_profile:
                                 shap_vals.append(raw_shap_profile[env_dim])
                         if shap_vals:
@@ -515,7 +601,7 @@ class LESRController:
             weights, _ = agent.select_action(state, deterministic=True)
             next_state, reward, done, info = env.step(weights)
             returns.append(info.get('portfolio_return', 0))
-            weights_history.append(info.get('weights', np.ones(6) / 6).copy())
+            weights_history.append(info.get('weights', np.ones(self.n_assets) / self.n_assets).copy())
             state = next_state
 
         ep_sharpe = sharpe_ratio(returns)
@@ -528,8 +614,8 @@ class LESRController:
         print(f"    Sharpe={ep_sharpe:.3f}, Sortino={ep_sortino:.3f}, "
               f"MDD={ep_mdd:.2f}%, Return={ep_return:.2f}%")
         print(f"    Avg weights: " +
-              ", ".join(f"{TICKERS[i]}={avg_weights[i]:.3f}" for i in range(5)) +
-              f", CASH={avg_weights[5]:.3f}")
+              ", ".join(f"{self.tickers[i]}={avg_weights[i]:.3f}" for i in range(len(self.tickers))) +
+              f", CASH={avg_weights[-1]:.3f}")
 
         return {
             f'{label.lower()}_sharpe': ep_sharpe,
@@ -538,8 +624,8 @@ class LESRController:
             f'{label.lower()}_calmar': ep_calmar,
             f'{label.lower()}_total_return': ep_return,
             f'{label.lower()}_returns': returns,
-            f'{label.lower()}_avg_weights': {**{TICKERS[i]: float(avg_weights[i]) for i in range(5)},
-                                              'CASH': float(avg_weights[5])},
+            f'{label.lower()}_avg_weights': {**{self.tickers[i]: float(avg_weights[i]) for i in range(len(self.tickers))},
+                                              'CASH': float(avg_weights[-1])},
         }
 
     def _default_code_config(self) -> dict:
@@ -658,7 +744,13 @@ def intrinsic_reward(updated_s):
                 n_samples = 3 if iteration == 1 else self.sample_count
                 if self.no_llm:
                     code_samples = [self._default_code_config()]
+                    code_samples[0]['sample_idx'] = 0
                     reward_config = self._default_reward_config()
+                    self._save_trace_text(iteration, 'fallback_code.py', code_samples[0].get('code', ''))
+                    self._save_trace_json(iteration, 'reward_config.json', {
+                        'fallback': 'default_reward_config',
+                        **reward_config,
+                    })
                 else:
                     code_samples = self._generate_code(iteration, n_samples=n_samples)
                     reward_config = self._configure_rewards(
@@ -668,9 +760,36 @@ def intrinsic_reward(updated_s):
                 for s_idx, code_sample in enumerate(code_samples):
                     print(f"\n  --- Training Sample {s_idx + 1}/{len(code_samples)} ---")
                     train_result = self._train_ppo(code_sample, reward_config)
+                    trace_sample_idx = code_sample.get('sample_idx', s_idx)
+                    self._save_sample_trace_json(iteration, trace_sample_idx, 'train_metrics.json', {
+                        'sample_idx': trace_sample_idx,
+                        'valid_sample_order': s_idx,
+                        'feature_dim': code_sample.get('feature_dim', 0),
+                        'state_dim': code_sample.get('state_dim', 120),
+                        'sharpe': train_result['sharpe'],
+                        'sortino': train_result['sortino'],
+                        'max_drawdown': train_result['max_drawdown'],
+                        'calmar': train_result['calmar'],
+                        'total_return': train_result['total_return'],
+                        'portfolio_value': train_result['portfolio_value'],
+                        'training_diagnostics': train_result.get('training_diagnostics', ''),
+                    })
+                    self._save_sample_trace_json(
+                        iteration, trace_sample_idx, 'ic_profile.json',
+                        train_result.get('ic_profile', {}))
+                    self._save_sample_trace_json(
+                        iteration, trace_sample_idx, 'shap_profile.json',
+                        train_result.get('shap_profile', {}))
+                    self._save_sample_trace_json(
+                        iteration, trace_sample_idx, 'regime_ic.json',
+                        train_result.get('regime_ic', {}))
+                    self._save_sample_trace_json(
+                        iteration, trace_sample_idx, 'intrinsic_reward_stats.json',
+                        train_result.get('intrinsic_reward_stats', {}))
 
                     sample_results.append({
                         'code': code_sample.get('code', ''),
+                        'sample_idx': trace_sample_idx,
                         'train_result': train_result,
                         'performance': {
                             'sharpe': train_result['sharpe'],
@@ -699,6 +818,7 @@ def intrinsic_reward(updated_s):
                         training_diagnostics=best_train_result.get("training_diagnostics", ""),
                     )
                     self.last_cot_feedback = cot_text
+                    self._save_trace_text(iteration, 'cot_feedback.md', cot_text)
                     print(f"  COT feedback generated ({len(cot_text)} chars)")
 
                 record = {
@@ -714,10 +834,29 @@ def intrinsic_reward(updated_s):
                 }
                 self.iteration_history.append(record)
 
+                global_best_update = best["performance"]["sharpe"] > self.best_sharpe
+                self._save_trace_json(iteration, 'samples_summary.json', [
+                    {
+                        'sample_idx': sample.get('sample_idx'),
+                        'valid_sample_order': idx,
+                        'performance': sample.get('performance', {}),
+                        'feature_dim': code_samples[idx].get('feature_dim', 0),
+                        'state_dim': code_samples[idx].get('state_dim', 120),
+                    }
+                    for idx, sample in enumerate(sample_results)
+                ])
+                self._save_trace_json(iteration, 'selected.json', {
+                    'best_valid_sample_order': best_idx,
+                    'best_sample_idx': best.get('sample_idx'),
+                    'selection_metric': 'train_sharpe',
+                    'best_performance': best.get('performance', {}),
+                    'updates_global_best': global_best_update,
+                })
+
                 self._save_iteration(iteration, code_samples[best_idx], reward_config,
                                      best["train_result"], record)
 
-                if best["performance"]["sharpe"] > self.best_sharpe:
+                if global_best_update:
                     self.best_sharpe = best["performance"]["sharpe"]
                     self.best_config = {
                         "iteration": iteration,
@@ -868,6 +1007,7 @@ def intrinsic_reward(updated_s):
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            n_assets=self.n_assets,
             seed=self.seed,
         )
 
@@ -929,6 +1069,7 @@ def intrinsic_reward(updated_s):
             dropout_rate=self.ppo_config.get('dropout_rate', 0.1),
             max_grad_norm=self.ppo_config.get('max_grad_norm', 0.5),
             critic_weight_decay=self.ppo_config.get('critic_weight_decay', 1e-5),
+            n_assets=self.n_assets,
             seed=self.seed,
         )
 
@@ -1030,7 +1171,7 @@ def intrinsic_reward(updated_s):
         base2_w = _get(baseline2_result, 'avg_weights', {})
         print(f"\n{'Avg Weights':<20} {'LESR+PPO':>12} {'PPO(test)':>12} {'PPO(train+test)':>14}")
         print(f"{'-'*20} {'-'*12} {'-'*12} {'-'*14}")
-        for name in ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ', 'CASH']:
+        for name in [*self.tickers, 'CASH']:
             lw = f"{lesr_w.get(name, 0):.3f}" if lesr_w else 'N/A'
             b1w = f"{base1_w.get(name, 0):.3f}" if base1_w else 'N/A'
             b2w = f"{base2_w.get(name, 0):.3f}" if base2_w else 'N/A'
@@ -1081,7 +1222,7 @@ def intrinsic_reward(updated_s):
         base_w = _get(baseline_result, 'avg_weights', {})
         print(f"\n{'Avg Weights':<20} {'LESR+PPO':>12} {'Pure PPO':>12}")
         print(f"{'-'*20} {'-'*12} {'-'*12}")
-        for name in ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ', 'CASH']:
+        for name in [*self.tickers, 'CASH']:
             lw = f"{lesr_w.get(name, 0):.3f}" if lesr_w else 'N/A'
             bw = f"{base_w.get(name, 0):.3f}" if base_w else 'N/A'
             print(f"  {name:<18} {lw:>12} {bw:>12}")

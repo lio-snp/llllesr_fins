@@ -189,7 +189,12 @@ class PPOAgent:
             weight_decay=critic_weight_decay,
         )
 
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        if torch.cuda.is_available():
+            self.device = torch.device('cuda')
+        elif getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available():
+            self.device = torch.device('mps')
+        else:
+            self.device = torch.device('cpu')
         self.actor.to(self.device)
         self.critic.to(self.device)
 

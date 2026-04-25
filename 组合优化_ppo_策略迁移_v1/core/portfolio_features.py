@@ -14,7 +14,11 @@ Each function receives raw_states dict {ticker: 120d_array} and current_weights 
 import numpy as np
 from typing import Callable
 
-TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
+DEFAULT_TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
+
+
+def _tickers(raw_states: dict) -> list:
+    return list(raw_states.keys()) or DEFAULT_TICKERS
 
 
 def _extract_closes(s: np.ndarray) -> np.ndarray:
@@ -35,7 +39,8 @@ def compute_momentum_rank(raw_states: dict, window: int = 20,
     排名最高的股票值为 1.0，最低为 0.2。
     """
     ranks = []
-    for ticker in TICKERS:
+    tickers = _tickers(raw_states)
+    for ticker in tickers:
         closes = _extract_closes(raw_states[ticker])
         if len(closes) < window + 1 or closes[-window - 1] == 0:
             ranks.append(0.0)
@@ -44,9 +49,10 @@ def compute_momentum_rank(raw_states: dict, window: int = 20,
         ranks.append(ret)
     ranks = np.array(ranks)
     order = np.argsort(ranks)[::-1]
-    result = np.zeros(5)
+    n = len(tickers)
+    result = np.zeros(n)
     for rank_idx, ticker_idx in enumerate(order):
-        result[ticker_idx] = (5 - rank_idx) / 5.0
+        result[ticker_idx] = (n - rank_idx) / max(n, 1)
     return result
 
 
@@ -58,16 +64,17 @@ def compute_rolling_correlation(raw_states: dict, window: int = 60,
     用于衡量股票间的联动程度，高相关性意味着分散化效果有限。
     """
     all_closes = {}
-    for ticker in TICKERS:
+    tickers = _tickers(raw_states)
+    for ticker in tickers:
         closes = _extract_closes(raw_states[ticker])
         returns = np.diff(closes) / (closes[:-1] + 1e-10)
         all_closes[ticker] = returns[-window:] if len(returns) >= window else returns
 
     corrs = []
-    for i in range(5):
-        for j in range(i + 1, 5):
-            r1 = all_closes[TICKERS[i]]
-            r2 = all_closes[TICKERS[j]]
+    for i in range(len(tickers)):
+        for j in range(i + 1, len(tickers)):
+            r1 = all_closes[tickers[i]]
+            r2 = all_closes[tickers[j]]
             n = min(len(r1), len(r2))
             if n < 5:
                 corrs.append(0.0)
@@ -90,7 +97,7 @@ def compute_relative_strength(raw_states: dict, window: int = 20,
     正值表示跑赢大盘，负值表示跑输。
     """
     all_rets = []
-    for ticker in TICKERS:
+    for ticker in _tickers(raw_states):
         closes = _extract_closes(raw_states[ticker])
         if len(closes) < window + 1 or closes[-window - 1] == 0:
             all_rets.append(0.0)
@@ -110,7 +117,7 @@ def compute_portfolio_volatility(raw_states: dict, window: int = 20,
     反映整个投资组合的风险水平。
     """
     all_returns = []
-    for ticker in TICKERS:
+    for ticker in _tickers(raw_states):
         closes = _extract_closes(raw_states[ticker])
         returns = np.diff(closes) / (closes[:-1] + 1e-10)
         all_returns.append(returns)
@@ -133,7 +140,7 @@ def compute_return_dispersion(raw_states: dict, window: int = 20,
     高离散度意味着个股表现分化，适合选股策略。
     """
     recent_rets = []
-    for ticker in TICKERS:
+    for ticker in _tickers(raw_states):
         closes = _extract_closes(raw_states[ticker])
         if len(closes) < 2:
             recent_rets.append(0.0)
@@ -146,14 +153,13 @@ def compute_return_dispersion(raw_states: dict, window: int = 20,
 def compute_sector_exposure(raw_states: dict, current_weights: np.ndarray = None) -> np.ndarray:
     """[growth_weight, defensive_weight] from current portfolio weights. 2 dims.
 
-    行业暴露度：[成长型权重, 防御型权重]。输出 2 维。
-    TSLA/NFLX/AMZN/MSFT 归为成长型，JNJ 归为防御型。
+    Generic exposure proxy: [stock_weight, cash_weight]. 2 dims.
     """
     if current_weights is None:
         return np.array([0.8, 0.2])
-    growth_weight = float(sum(current_weights[:4]))
-    defensive_weight = float(current_weights[4]) if len(current_weights) > 4 else 0.0
-    return np.array([growth_weight, defensive_weight])
+    stock_weight = float(np.sum(current_weights[:-1])) if len(current_weights) > 1 else 1.0
+    cash_weight = float(current_weights[-1]) if len(current_weights) > 0 else 0.0
+    return np.array([stock_weight, cash_weight])
 
 
 def compute_volume_breadth(raw_states: dict, window: int = 10,
@@ -164,7 +170,8 @@ def compute_volume_breadth(raw_states: dict, window: int = 10,
     高广度表示市场整体活跃，低广度表示只有少数股票受关注。
     """
     all_vol_ratios = []
-    for ticker in TICKERS:
+    tickers = _tickers(raw_states)
+    for ticker in tickers:
         vols = _extract_volumes(raw_states[ticker])
         if len(vols) < window + 1:
             all_vol_ratios.append(1.0)
@@ -173,7 +180,7 @@ def compute_volume_breadth(raw_states: dict, window: int = 10,
         ratio = vols[-1] / avg_vol
         all_vol_ratios.append(ratio)
     above_avg = sum(1 for r in all_vol_ratios if r > 1.0)
-    return np.array([float(above_avg / 5)])
+    return np.array([float(above_avg / max(len(tickers), 1))])
 
 
 def compute_mean_reversion_score(raw_states: dict, window: int = 20,
@@ -184,7 +191,7 @@ def compute_mean_reversion_score(raw_states: dict, window: int = 20,
     正 Z 表示超买（可能回落），负 Z 表示超卖（可能反弹）。
     """
     scores = []
-    for ticker in TICKERS:
+    for ticker in _tickers(raw_states):
         closes = _extract_closes(raw_states[ticker])
         if len(closes) < window:
             scores.append(0.0)

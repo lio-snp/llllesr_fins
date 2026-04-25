@@ -21,9 +21,6 @@ Input: dict of 5 raw states {ticker: 120d_array}
 
 import numpy as np
 
-TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
-
-
 def _extract_closes(s: np.ndarray) -> np.ndarray:
     n = len(s) // 6
     return np.array([s[i * 6] for i in range(n)], dtype=float)
@@ -36,7 +33,7 @@ def detect_market_regime(raw_states: dict) -> np.ndarray:
     输出：[趋势方向, 波动率水平, 风险水平]
     """
     all_closes = []
-    for ticker in TICKERS:
+    for ticker in raw_states:
         if ticker in raw_states:
             all_closes.append(_extract_closes(raw_states[ticker]))
 

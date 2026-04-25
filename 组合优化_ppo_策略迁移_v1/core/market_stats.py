@@ -17,7 +17,6 @@ training data. Every number includes an interpretation string.
 
 import numpy as np
 
-TICKERS = ['TSLA', 'NFLX', 'AMZN', 'MSFT', 'JNJ']
 TICKER_PROFILES = {
     'TSLA': {'sector': 'EV/Tech', 'vol_profile': 'Very high (~4% daily)'},
     'NFLX': {'sector': 'Streaming', 'vol_profile': 'Medium-high (~2.5% daily)'},
@@ -25,6 +24,10 @@ TICKER_PROFILES = {
     'MSFT': {'sector': 'Software', 'vol_profile': 'Low-medium (~1.8% daily)'},
     'JNJ': {'sector': 'Pharma', 'vol_profile': 'Low (~1.2% daily, defensive)'},
 }
+
+
+def _tickers(training_states: dict) -> list:
+    return list(training_states.keys())
 
 
 def _extract_closes(s: np.ndarray) -> np.ndarray:
@@ -60,13 +63,14 @@ def get_market_stats(training_states: dict) -> str:
         格式化的 Markdown 文本，直接注入 LLM 提示词
     """
     lines = []
+    tickers = _tickers(training_states)
 
     # Per-stock stats
     lines.append("### Per-Stock Profile")
     lines.append("| Ticker | Sector | Daily Vol | 20d Return | Interpretation |")
     lines.append("|--------|--------|-----------|------------|----------------|")
 
-    for ticker in TICKERS:
+    for ticker in tickers:
         states = training_states.get(ticker)
         if states is None:
             continue
@@ -122,7 +126,7 @@ def get_market_stats(training_states: dict) -> str:
     # Correlation matrix
     lines.append("### Correlation Matrix (20-day rolling returns)")
     all_returns = {}
-    for ticker in TICKERS:
+    for ticker in tickers:
         states = training_states.get(ticker)
         if states is None:
             continue
@@ -137,13 +141,13 @@ def get_market_stats(training_states: dict) -> str:
         if returns_list:
             all_returns[ticker] = np.concatenate(returns_list)
 
-    if len(all_returns) == 5:
-        header = "        " + "  ".join(f"{t:>5s}" for t in TICKERS)
+    if len(all_returns) == len(tickers) and len(tickers) >= 2:
+        header = "        " + "  ".join(f"{t:>5s}" for t in tickers)
         lines.append(header)
         pair_corrs = {}
-        for i, t1 in enumerate(TICKERS):
+        for i, t1 in enumerate(tickers):
             row = f"{t1:>5s}   "
-            for j, t2 in enumerate(TICKERS):
+            for j, t2 in enumerate(tickers):
                 if i == j:
                     row += "  1.00"
                 elif t1 in all_returns and t2 in all_returns:
@@ -192,7 +196,7 @@ def compute_strategy_hint(training_states: dict) -> str:
     Used by lesr_controller to pass strategy context to reward_config_prompt.
     """
     all_returns = {}
-    for ticker in TICKERS:
+    for ticker in _tickers(training_states):
         states = training_states.get(ticker)
         if states is None:
             continue
@@ -224,7 +228,8 @@ def _compute_strategy_hint(training_states: dict, all_returns: dict) -> str:
     # --- Signal 1: Regime detector (consistent with environment) ---
     # detect_market_regime expects {ticker: 120d_array}, use last snapshot
     single_states = {}
-    for ticker in TICKERS:
+    tickers = _tickers(training_states)
+    for ticker in tickers:
         states = training_states.get(ticker)
         if states is None:
             continue
@@ -241,7 +246,7 @@ def _compute_strategy_hint(training_states: dict, all_returns: dict) -> str:
     all_vols = []
     all_rets_20d = []
     per_stock_rets = {}
-    for ticker in TICKERS:
+    for ticker in tickers:
         states = training_states.get(ticker)
         if states is None:
             continue
@@ -281,7 +286,7 @@ def _compute_strategy_hint(training_states: dict, all_returns: dict) -> str:
 
     # --- Average correlation ---
     pair_corrs = []
-    tickers_with_rets = [t for t in TICKERS if t in all_returns]
+    tickers_with_rets = [t for t in tickers if t in all_returns]
     for i, t1 in enumerate(tickers_with_rets):
         for j, t2 in enumerate(tickers_with_rets):
             if i < j:
@@ -319,7 +324,7 @@ def _compute_strategy_hint(training_states: dict, all_returns: dict) -> str:
     lines.append(f"  Volatility trend: {vol_trend:.2f}x {'(RISING - deteriorating!)' if vol_deteriorating else '(stable)'}")
     lines.append(f"  Average 20-day return: {avg_ret_20d:+.1f}%")
     lines.append(f"  Average pairwise correlation: {avg_corr:.2f}")
-    lines.append(f"  Stocks in decline (20d ret < -3%): {n_declining}/5")
+    lines.append(f"  Stocks in decline (20d ret < -3%): {n_declining}/{len(tickers)}")
 
     if vol_deteriorating and regime not in ("Crisis",):
         lines.append("")
